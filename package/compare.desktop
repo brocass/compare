@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Compare
+GenericName=File and folder comparison
+Comment=Compare folders, text, hex and media metadata side by side
+Exec=compare %f
+Icon=compare
+Terminal=false
+Categories=Development;Utility;FileManager;
+MimeType=inode/directory;text/plain;
+Keywords=compare;diff;folders;sync;merge;
+StartupNotify=true
+StartupWMClass=Compare
