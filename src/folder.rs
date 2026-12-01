@@ -212,6 +212,10 @@ fn scan_tree(
     let mut stack = vec![start_rel.to_string()];
     // Keys are unique per side; if folding collides two entries, keep the exact rel.
     let mut used: HashSet<String> = HashSet::new();
+    // Directories whose key collided with an earlier entry keep their whole
+    // subtree on exact keys, so their children stay under *them* instead of
+    // merging into the case-variant sibling.
+    let mut fallback_rels: HashSet<String> = HashSet::new();
     let mut batch: Vec<ScanEntry> = Vec::with_capacity(1024);
     while let Some(rel) = stack.pop() {
         if cancel.load(AtomicOrdering::Relaxed) {
@@ -277,11 +281,31 @@ fn scan_tree(
             };
             let child = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
             let depth = child.matches('/').count();
-            let mut key = align_key(&child, is_dir, opts);
-            if !used.insert(key.clone()) {
-                key = child.clone(); // real rel is unique within this side
-                used.insert(key.clone());
-            }
+            let in_fallback = fallback_rels.contains(&rel);
+            let key = if in_fallback {
+                // Inside a collided directory: exact keys keep this subtree
+                // separate from the case-variant sibling.
+                let k = child.clone();
+                used.insert(k.clone());
+                if is_dir {
+                    fallback_rels.insert(k.clone());
+                }
+                k
+            } else {
+                let folded = align_key(&child, is_dir, opts);
+                if used.insert(folded.clone()) {
+                    folded
+                } else {
+                    // Collision with an earlier entry on this side: fall back to
+                    // the exact path; directories keep their subtree separate.
+                    let k = child.clone();
+                    used.insert(k.clone());
+                    if is_dir {
+                        fallback_rels.insert(k.clone());
+                    }
+                    k
+                }
+            };
             batch.push(ScanEntry::Item {
                 key,
                 rel: child.clone(),
@@ -2143,6 +2167,46 @@ mod tests {
         assert_eq!(resolve_path_ci(Path::new("/no/such/dir/anywhere")), None);
     }
 
+
+    #[test]
+    fn same_side_case_variants_keep_their_own_children() {
+        // One side contains two folders differing only by case; their contents
+        // must stay under the folder they actually live in.
+        let base = std::env::temp_dir().join(format!("compare-casevar-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let l = base.join("left");
+        let r = base.join("right");
+        fs::create_dir_all(l.join("Dmx Krew").join("No Way [2026]")).unwrap();
+        fs::create_dir_all(l.join("DMX Krew")).unwrap();
+        fs::create_dir_all(r.join("DMX Krew")).unwrap();
+        fs::write(l.join("Dmx Krew").join("No Way [2026]").join("track.mp3"), b"a").unwrap();
+        fs::write(l.join("DMX Krew").join("artist.nfo"), b"b").unwrap();
+        fs::write(r.join("DMX Krew").join("artist.nfo"), b"b").unwrap();
+
+        let mut s = FolderSession::new(
+            l.to_string_lossy().to_string(),
+            r.to_string_lossy().to_string(),
+        );
+        s.opts.expand_on_load = true;
+        s.compare();
+
+        // The case-variant pair merges; alphabetically "DMX Krew" sorts first
+        // and takes the merged key, so "Dmx Krew" becomes the fallback row.
+        let folded = s.order.iter().find(|n| n.rel == "dmx krew").unwrap();
+        assert!(folded.left.is_some() && folded.right.is_some());
+        // ...and the second same-side folder keeps its own row WITH its child.
+        let fallback = s.order.iter().find(|n| n.rel == "Dmx Krew").unwrap();
+        assert!(fallback.left.is_some() && fallback.right.is_none());
+        let child = s
+            .order
+            .iter()
+            .find(|n| n.rel == "Dmx Krew/No Way [2026]")
+            .expect("the duplicate folder's child must stay under it");
+        assert!(child.left.is_some() && child.right.is_none());
+        // The other side's copy aligns with the merged folder instead.
+        let merged_child = s.order.iter().find(|n| n.rel == "dmx krew/artist.nfo").unwrap();
+        assert!(merged_child.left.is_some() && merged_child.right.is_some());
+    }
 
     #[test]
     fn pasted_paths_are_cleaned() {
