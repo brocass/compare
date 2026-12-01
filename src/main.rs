@@ -225,6 +225,8 @@ struct BcIcons {
     stop: egui::TextureHandle,
     filters: egui::TextureHandle,
     peek: egui::TextureHandle,
+    up: egui::TextureHandle,
+    browse: egui::TextureHandle,
 }
 
 impl BcIcons {
@@ -247,6 +249,8 @@ impl BcIcons {
             stop: png("stop", include_bytes!("../assets/icons/bc/stop.png")),
             filters: png("filters", include_bytes!("../assets/icons/bc/filters.png")),
             peek: png("peek", include_bytes!("../assets/icons/bc/peek.png")),
+            up: png("up", include_bytes!("../assets/icons/bc/up.png")),
+            browse: png("browse", include_bytes!("../assets/icons/bc/browse.png")),
         }
     }
 }
@@ -457,6 +461,23 @@ fn tool_button(
             Stroke::NONE,
         ));
     }
+    resp
+}
+
+/// A small square icon button (used beside the folder paths).
+fn icon_button(ui: &mut egui::Ui, tex: &egui::TextureHandle) -> egui::Response {
+    let size = Vec2::splat(20.0);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    if resp.hovered() {
+        ui.painter()
+            .rect_filled(rect, 3.0, ui.visuals().widgets.hovered.bg_fill);
+    }
+    ui.painter().image(
+        tex.id(),
+        rect,
+        Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+        Color32::WHITE,
+    );
     resp
 }
 
@@ -1024,10 +1045,15 @@ impl App {
 
         let mut up_left = false;
         let mut up_right = false;
+        let mut browse_left = false;
+        let mut browse_right = false;
         let mut rescan = false;
         ui.columns(2, |cols| {
             cols[0].horizontal(|ui| {
-                if ui.button("Up").clicked() {
+                if icon_button(ui, &bc.browse).clicked() {
+                    browse_left = true;
+                }
+                if icon_button(ui, &bc.up).clicked() {
                     up_left = true;
                 }
                 let response = ui.add(
@@ -1041,7 +1067,10 @@ impl App {
                 }
             });
             cols[1].horizontal(|ui| {
-                if ui.button("Up").clicked() {
+                if icon_button(ui, &bc.browse).clicked() {
+                    browse_right = true;
+                }
+                if icon_button(ui, &bc.up).clicked() {
                     up_right = true;
                 }
                 let response = ui.add(
@@ -1063,6 +1092,34 @@ impl App {
         if up_right {
             if let Some(p) = Path::new(s.right.trim()).parent() {
                 s.right = p.to_string_lossy().to_string();
+            }
+        }
+        if browse_left || browse_right {
+            let open_side = |path: &str| {
+                let target = if path.trim().is_empty() {
+                    std::env::var("HOME").unwrap_or_else(|_| "/".into())
+                } else {
+                    path.trim().to_string()
+                };
+                match std::process::Command::new("xdg-open")
+                    .arg(&target)
+                    .spawn()
+                {
+                    Ok(_) => String::new(),
+                    Err(e) => format!("Could not open the file manager at {target}: {e}"),
+                }
+            };
+            if browse_left {
+                let msg = open_side(&s.left);
+                if !msg.is_empty() {
+                    s.say(msg);
+                }
+            }
+            if browse_right {
+                let msg = open_side(&s.right);
+                if !msg.is_empty() {
+                    s.say(msg);
+                }
             }
         }
         if rescan {
@@ -1093,17 +1150,28 @@ impl App {
         let sort_col = s.sort_col;
         let sort_asc = s.sort_asc;
 
+        if std::env::var("COMPARE_DEBUG_LAYOUT").is_ok() {
+            eprintln!(
+                "[layout] avail_before_table={:?} cursor={:?}",
+                ui.available_rect_before_wrap(),
+                ui.cursor()
+            );
+        }
         TableBuilder::new(ui)
+            .id_salt("folder-table-v2")
             .striped(true)
-            .resizable(true)
+
             .sense(Sense::click())
-            .column(Column::initial(280.0).at_least(120.0).clip(true))
+            // Both name columns share the leftover space equally, so the center
+            // column stays central as the window resizes; size/modified columns
+            // keep fixed widths and just move with the window.
+            .column(Column::remainder().resizable(false).at_least(120.0).clip(true))
             .column(Column::exact(72.0))
             .column(Column::exact(116.0))
             .column(Column::exact(30.0))
-            .column(Column::initial(280.0).at_least(120.0).clip(true))
+            .column(Column::remainder().resizable(false).at_least(120.0).clip(true))
             .column(Column::exact(72.0))
-            .column(Column::remainder().at_least(116.0))
+            .column(Column::exact(116.0))
             .header(18.0, |mut header| {
                 let titles = [
                     ("Left name", 2usize),
@@ -1276,7 +1344,7 @@ impl App {
             let ctx = ui.ctx().clone();
             egui::Window::new(title)
                 .collapsible(false)
-                .resizable(true)
+                
                 .default_size([720.0, 460.0])
                 .show(&ctx, |ui| {
                     if s.ops.is_empty() {
@@ -1381,7 +1449,7 @@ impl App {
             ));
         });
         egui::TopBottomPanel::bottom("log")
-            .resizable(true)
+            
             .default_height(110.0)
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical().stick_to_bottom(true).show(ui, |ui| {

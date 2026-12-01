@@ -2143,6 +2143,7 @@ mod tests {
         assert_eq!(resolve_path_ci(Path::new("/no/such/dir/anywhere")), None);
     }
 
+
     #[test]
     fn pasted_paths_are_cleaned() {
         assert_eq!(clean_path("  /mnt/ext2/Music/Music  "), PathBuf::from("/mnt/ext2/Music/Music"));

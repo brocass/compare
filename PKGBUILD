@@ -1,8 +1,8 @@
 # Maintainer: Compare
 # Builds and installs Compare on Arch-based systems (such as Omarchy).
-#   cd app && makepkg -f --noconfirm && sudo pacman -U compareapp-1.0.1-1-x86_64.pkg.tar.zst
+#   cd app && makepkg -f --noconfirm && sudo pacman -U compareapp-1.0.2-1-x86_64.pkg.tar.zst
 pkgname=compareapp
-pkgver=1.0.1
+pkgver=1.0.2
 pkgrel=1
 pkgdesc="Compareapp - a Beyond Compare style folder, text, hex and media comparison tool"
 arch=('x86_64')
