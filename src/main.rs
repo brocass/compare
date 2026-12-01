@@ -1243,16 +1243,25 @@ impl App {
             }
 
             // Type-ahead: jump to the next visible row whose name starts with
-            // the typed letters, wrapping from the current position.
+            // the typed letters (first word or any word start), wrapping from
+            // the current position.
             let typeahead = s.typeahead.clone();
             if !typeahead.is_empty() {
                 let needle = typeahead.to_lowercase();
+                let matches = |name: &str| -> bool {
+                    let name = name.to_lowercase();
+                    if name.starts_with(&needle) {
+                        return true;
+                    }
+                    name.split(|c: char| !c.is_alphanumeric())
+                        .any(|w| w.starts_with(&needle))
+                };
                 let n_vis = vis.len();
                 if n_vis > 0 {
                     let start = anchor_idx.map_or(0, |p| (p + 1) % n_vis);
                     for off in 0..n_vis {
                         let idx = (start + off) % n_vis;
-                        if vis[idx].name.to_lowercase().starts_with(&needle) {
+                        if matches(&vis[idx].name) {
                             s.selected.clear();
                             s.selected.insert(vis[idx].rel.clone());
                             s.last_clicked = Some(vis[idx].rel.clone());
@@ -1573,6 +1582,9 @@ impl App {
         let t = s.side_totals_cache;
         let c = s.counts_cache;
         egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
+            if !s.typeahead.is_empty() {
+                ui.label(format!("Jump: {}", s.typeahead));
+            }
             if s.scanning || s.ops_running() {
                 ui.horizontal(|ui| {
                     ui.spinner();
