@@ -1249,20 +1249,13 @@ impl App {
             }
 
             // Type-ahead: jump to the next visible row whose name starts with
-            // the typed letters (first word or any word start), wrapping from
-            // the current position. Navigation follows the ALPHABET, not the
-            // current sort column, so letter jumps stay predictable.
+            // the typed letters, wrapping from the current position.
+            // Navigation follows the ALPHABET, not the current sort column,
+            // so letter jumps stay predictable.
             let typeahead = s.typeahead.clone();
             if jumped && !typeahead.is_empty() {
                 let needle = typeahead.to_lowercase();
-                let matches = |name: &str| -> bool {
-                    let name = name.to_lowercase();
-                    if name.starts_with(&needle) {
-                        return true;
-                    }
-                    name.split(|c: char| !c.is_alphanumeric())
-                        .any(|w| w.starts_with(&needle))
-                };
+                let matches = |name: &str| -> bool { name.to_lowercase().starts_with(&needle) };
                 let n_vis = vis.len();
                 if n_vis > 0 {
                     let mut alpha: Vec<usize> = (0..n_vis).collect();
