@@ -1259,6 +1259,10 @@ pub struct FolderSession {
     pub locked: bool,
     /// Last clicked row (anchor for Shift+click range selection).
     pub last_clicked: Option<String>,
+    /// Type-ahead jump string (folder view keyboard navigation).
+    pub typeahead: String,
+    /// When the last type-ahead character was typed (1 s resets it).
+    pub typeahead_at: Option<Instant>,
     map: BTreeMap<String, Node>,
     pub order: Vec<Node>,
     pub compared: bool,
@@ -1314,6 +1318,8 @@ impl FolderSession {
             description: String::new(),
             locked: false,
             last_clicked: None,
+            typeahead: String::new(),
+            typeahead_at: None,
             map: BTreeMap::new(),
             order: Vec::new(),
             compared: false,

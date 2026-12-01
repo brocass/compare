@@ -4,6 +4,7 @@ mod media;
 mod text;
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Color32, Rect, RichText, Sense, Stroke, Vec2};
 use egui_extras::{Column, TableBuilder};
@@ -1149,7 +1150,6 @@ impl App {
         // Owned row order for the selection handlers, so the borrow of the
         // tree ends before they mutate the session.
         let vis_rels: Vec<String> = vis.iter().map(|n| n.rel.clone()).collect();
-        let selected = &s.selected;
         let collapsed = &s.collapsed;
         let sort_col = s.sort_col;
         let sort_asc = s.sort_asc;
@@ -1161,7 +1161,110 @@ impl App {
                 ui.cursor()
             );
         }
-        TableBuilder::new(ui)
+        // Keyboard navigation: type-ahead jump (first visible row starting
+        // with the typed letters), arrow-key selection, Enter to open/toggle.
+        let mut scroll_to_row_idx: Option<usize> = None;
+        let typing_elsewhere = ui.ctx().wants_keyboard_input();
+        if !typing_elsewhere {
+            let now = Instant::now();
+            if s
+                .typeahead_at
+                .map_or(false, |t| now.duration_since(t) > Duration::from_secs(1))
+            {
+                s.typeahead.clear();
+            }
+            ui.input(|i| {
+                for e in &i.events {
+                    match e {
+                        egui::Event::Text(text) => {
+                            s.typeahead.push_str(text);
+                            s.typeahead_at = Some(now);
+                        }
+                        egui::Event::Key {
+                            key: egui::Key::Backspace,
+                            pressed: true,
+                            ..
+                        } => {
+                            s.typeahead.pop();
+                            s.typeahead_at = Some(now);
+                        }
+                        _ => {}
+                    }
+                }
+            });
+            let (arrow_up, arrow_down, enter, escape) = ui.input(|i| {
+                (
+                    i.key_pressed(egui::Key::ArrowUp),
+                    i.key_pressed(egui::Key::ArrowDown),
+                    i.key_pressed(egui::Key::Enter),
+                    i.key_pressed(egui::Key::Escape),
+                )
+            });
+            if escape {
+                s.typeahead.clear();
+                s.last_clicked = None;
+            }
+            let anchor_idx = s
+                .last_clicked
+                .as_ref()
+                .and_then(|a| vis.iter().position(|n| &n.rel == a));
+
+            // Arrow keys: move the selection one visible row at a time.
+            if arrow_up || arrow_down {
+                let target = match anchor_idx {
+                    Some(i) => {
+                        if arrow_up {
+                            i.saturating_sub(1)
+                        } else {
+                            (i + 1).min(vis.len() - 1)
+                        }
+                    }
+                    None => 0,
+                };
+                if let Some(n) = vis.get(target) {
+                    s.selected.clear();
+                    s.selected.insert(n.rel.clone());
+                    s.last_clicked = Some(n.rel.clone());
+                    scroll_to_row_idx = Some(target);
+                }
+            }
+
+            // Enter: open the selected file / expand-collapse the folder.
+            if enter {
+                if let Some(i) = anchor_idx {
+                    if let Some(n) = vis.get(i) {
+                        if n.is_dir {
+                            toggle = Some(n.rel.clone());
+                        } else {
+                            open_rel = Some(n.rel.clone());
+                        }
+                    }
+                }
+            }
+
+            // Type-ahead: jump to the next visible row whose name starts with
+            // the typed letters, wrapping from the current position.
+            let typeahead = s.typeahead.clone();
+            if !typeahead.is_empty() {
+                let needle = typeahead.to_lowercase();
+                let n_vis = vis.len();
+                if n_vis > 0 {
+                    let start = anchor_idx.map_or(0, |p| (p + 1) % n_vis);
+                    for off in 0..n_vis {
+                        let idx = (start + off) % n_vis;
+                        if vis[idx].name.to_lowercase().starts_with(&needle) {
+                            s.selected.clear();
+                            s.selected.insert(vis[idx].rel.clone());
+                            s.last_clicked = Some(vis[idx].rel.clone());
+                            scroll_to_row_idx = Some(idx);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut table = TableBuilder::new(ui)
             .id_salt("folder-table-v2")
             .striped(true)
 
@@ -1176,6 +1279,11 @@ impl App {
             .column(Column::remainder().resizable(false).at_least(120.0).clip(true))
             .column(Column::exact(72.0))
             .column(Column::exact(116.0))
+        ;
+        if let Some(row) = scroll_to_row_idx {
+            table = table.scroll_to_row(row, Some(egui::Align::Center));
+        }
+        table
             .header(18.0, |mut header| {
                 let titles = [
                     ("Left name", 2usize),
@@ -1210,7 +1318,7 @@ impl App {
             .body(|body| {
                 body.rows(16.0, vis.len(), |mut row| {
                     let n = vis[row.index()];
-                    row.set_selected(selected.contains(&n.rel));
+                    row.set_selected(s.selected.contains(&n.rel));
 
                     let (lc, rc) = if n.is_dir {
                         (tint_color(n.left_tint, true), tint_color(n.right_tint, false))
