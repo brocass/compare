@@ -746,6 +746,8 @@ impl App {
         let icons = self.folder_icons.get_or_insert_with(|| FolderIcons::load(ui.ctx()));
         let s = &mut self.folder_sessions[self.active_folder];
         s.poll_scan();
+        s.poll_ops();
+        let ops_busy = s.ops_running();
         if s.scanning {
             ui.ctx().request_repaint();
         }
@@ -758,23 +760,23 @@ impl App {
                 session_menu_items(ui, s, &mut action, &mut deferred);
             });
             ui.menu_button("Actions", |ui| {
-                if ui.button("Preview sync").clicked() {
+                if ui.add_enabled(!ops_busy, egui::Button::new("Preview sync")).clicked() {
                     action = Some(TAction::Sync);
                     ui.close_menu();
                 }
-                if ui.button("Copy to right").clicked() {
+                if ui.add_enabled(!ops_busy, egui::Button::new("Copy to right")).clicked() {
                     action = Some(TAction::CopyRight);
                     ui.close_menu();
                 }
-                if ui.button("Copy to left").clicked() {
+                if ui.add_enabled(!ops_busy, egui::Button::new("Copy to left")).clicked() {
                     action = Some(TAction::CopyLeft);
                     ui.close_menu();
                 }
-                if ui.button("Delete on left").clicked() {
+                if ui.add_enabled(!ops_busy, egui::Button::new("Delete on left")).clicked() {
                     action = Some(TAction::DelLeft);
                     ui.close_menu();
                 }
-                if ui.button("Delete on right").clicked() {
+                if ui.add_enabled(!ops_busy, egui::Button::new("Delete on right")).clicked() {
                     action = Some(TAction::DelRight);
                     ui.close_menu();
                 }
@@ -879,27 +881,27 @@ impl App {
             });
 
             ui.separator();
-            let copy = tool_button(ui, &bc.copy, "Copy", true, false, true);
+            let copy = tool_button(ui, &bc.copy, "Copy", !ops_busy, false, true);
             popup_menu(ui, &copy, |ui| {
                 let any = !s.selected.is_empty();
-                if ui.add_enabled(any, egui::Button::new("Copy to right")).clicked() {
+                if ui.add_enabled(any && !ops_busy, egui::Button::new("Copy to right")).clicked() {
                     action = Some(TAction::CopyRight);
                     ui.close_menu();
                 }
-                if ui.add_enabled(any, egui::Button::new("Copy to left")).clicked() {
+                if ui.add_enabled(any && !ops_busy, egui::Button::new("Copy to left")).clicked() {
                     action = Some(TAction::CopyLeft);
                     ui.close_menu();
                 }
-                if ui.add_enabled(any, egui::Button::new("Delete on left")).clicked() {
+                if ui.add_enabled(any && !ops_busy, egui::Button::new("Delete on left")).clicked() {
                     action = Some(TAction::DelLeft);
                     ui.close_menu();
                 }
-                if ui.add_enabled(any, egui::Button::new("Delete on right")).clicked() {
+                if ui.add_enabled(any && !ops_busy, egui::Button::new("Delete on right")).clicked() {
                     action = Some(TAction::DelRight);
                     ui.close_menu();
                 }
                 ui.separator();
-                if ui.add_enabled(s.compared, egui::Button::new("Preview sync")).clicked() {
+                if ui.add_enabled(s.compared && !ops_busy, egui::Button::new("Preview sync")).clicked() {
                     action = Some(TAction::Sync);
                     ui.close_menu();
                 }
@@ -922,10 +924,10 @@ impl App {
             }
 
             ui.separator();
-            if tool_button(ui, &bc.refresh, "Refresh", true, false, false).clicked() {
+            if tool_button(ui, &bc.refresh, "Refresh", !ops_busy, false, false).clicked() {
                 action = Some(TAction::Refresh);
             }
-            if tool_button(ui, &bc.swap, "Swap", true, false, false).clicked() {
+            if tool_button(ui, &bc.swap, "Swap", !ops_busy, false, false).clicked() {
                 action = Some(TAction::Swap);
             }
             if tool_button(ui, &bc.stop, "Stop", s.scanning, false, false).clicked() {
@@ -1463,11 +1465,12 @@ impl App {
         let t = s.side_totals_cache;
         let c = s.counts_cache;
         egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
-            if s.scanning {
+            if s.scanning || s.ops_running() {
                 ui.horizontal(|ui| {
                     ui.spinner();
+                    let what = if s.ops_running() { "Running operations…" } else { "Scanning" };
                     ui.label(format!(
-                        "Scanning… left {} / right {} entries{}",
+                        "{what}… left {} / right {} entries{}",
                         s.scan_entries[0],
                         s.scan_entries[1],
                         if s.scan_side_done[0] && s.scan_side_done[1] { " (finishing)" } else { "" }

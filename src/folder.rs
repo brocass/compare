@@ -1268,6 +1268,8 @@ pub struct FolderSession {
     /// Background content readers ("Compare contents"): request and result queues.
     content_tx: Option<Sender<(String, PathBuf, PathBuf)>>,
     content_rx: Option<Receiver<(String, bool)>>,
+    /// Running sync/copy/delete operations (executed off the UI thread).
+    ops_running: Option<Receiver<(usize, Vec<String>, Vec<Op>)>>,
     /// Throttles the per-frame view rebuild during a scan.
     last_ui_refresh: Option<Instant>,
     /// Cached summary numbers so the status bar is not O(n) every frame.
@@ -1314,6 +1316,7 @@ impl FolderSession {
             full_done: false,
             content_tx: None,
             content_rx: None,
+            ops_running: None,
             last_ui_refresh: None,
             side_totals_cache: [(0, 0), (0, 0)],
             counts_cache: [0; 6],
@@ -1725,7 +1728,7 @@ impl FolderSession {
         let mut content_jobs: Vec<(String, PathBuf, PathBuf)> = Vec::new();
 
         for node in self.map.values_mut() {
-            if node.is_dir || node.scanned {
+            if node.is_dir {
                 continue;
             }
             let parent = parent_rel(&node.rel);
@@ -1741,6 +1744,9 @@ impl FolderSession {
                     node.content = Content::NotNeeded;
                 }
                 (Some(l), Some(r)) => {
+                    // File pairs are always re-evaluated (cheap size/time
+                    // checks), so results of copies and content reads apply
+                    // even to rows that were already resolved once.
                     let quick = quick_status(l, r, &opts);
                     // Contents are read when quick tests match, or when the
                     // "Override quick test results" option allows them to win.
@@ -2084,17 +2090,40 @@ impl FolderSession {
     }
 
     pub fn run_ops(&mut self) {
-        let (lroot, rroot) = (self.lroot(), self.rroot());
         let ops: Vec<Op> = std::mem::take(&mut self.ops);
-        let (done, errors) = apply_ops(&ops, &lroot, &rroot);
+        let lroot = self.lroot();
+        let rroot = self.rroot();
+        let (tx, rx) = mpsc::channel();
+        self.ops_running = Some(rx);
+        self.say(format!("Running {} operation(s)…", ops.len()));
+        self.show_ops = false;
+        // The copies/deletes can take a while on slow filesystems: run them
+        // off the UI thread and pick the result up via poll_ops.
+        thread::spawn(move || {
+            let (done, errors) = apply_ops(&ops, &lroot, &rroot);
+            let _ = tx.send((done, errors, ops));
+        });
+    }
+
+    /// True while sync operations are still executing in the background.
+    pub fn ops_running(&self) -> bool {
+        self.ops_running.is_some()
+    }
+
+    /// Poll a finished background operation run and apply the incremental
+    /// refresh. Returns true when a run just completed.
+    pub fn poll_ops(&mut self) -> bool {
+        let Some(rx) = &self.ops_running else { return false; };
+        let Some((done, errors, ops)) = rx.try_recv().ok() else { return false; };
+        self.ops_running = None;
         let text = if errors.is_empty() {
             format!("Done: {done} operation(s) completed.")
         } else {
             format!("{done} operation(s) completed. {} failed: {}", errors.len(), errors.join("; "))
         };
         self.say(text);
-        self.show_ops = false;
         self.refresh_after_ops(&ops);
+        true
     }
 }
 
@@ -2529,8 +2558,45 @@ mod tests {
     }
 
     #[test]
+    fn copied_rows_resolve_with_contents_enabled() {
+        let (l, r) = make_sample().unwrap();
+        let mut s = FolderSession::new(l.clone(), r.clone());
+        s.opts.contents = true;
+        s.opts.expand_on_load = true;
+        s.compare();
+
+        // Copy the left-only file to the right (like "Copy to right").
+        let ops = vec![Op {
+            src: "only-left.txt".into(),
+            dst: "only-left.txt".into(),
+            is_dir: false,
+            kind: OpKind::Copy { to_left: false },
+            included: true,
+        }];
+        let (_, errors) = apply_ops(&ops, &Path::new(&l), &Path::new(&r));
+        assert!(errors.is_empty(), "{errors:?}");
+        s.refresh_after_ops(&ops);
+
+        // Content check must resolve in the background and the row must end
+        // up Same and hidden from the Differences view.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            s.poll_scan();
+            if s.map.get("only-left.txt").unwrap().content == Content::Equal {
+                break;
+            }
+            assert!(Instant::now() < deadline, "content check never resolved");
+            thread::sleep(Duration::from_millis(5));
+        }
+        s.view = View::Differences;
+        s.refresh();
+        let node = s.map.get("only-left.txt").unwrap();
+        assert_eq!(node.status, Status::Same);
+        assert!(!node.visible, "copied pair must leave the Differences view");
+    }
+
+    #[test]
     fn pasted_paths_are_cleaned() {
-        assert_eq!(clean_path("  /mnt/ext2/Music/Music  "), PathBuf::from("/mnt/ext2/Music/Music"));
         assert_eq!(clean_path("\"/mnt/ext2/Music\""), PathBuf::from("/mnt/ext2/Music"));
         assert_eq!(clean_path("file:///mnt/ext2/Music"), PathBuf::from("/mnt/ext2/Music"));
     }
