@@ -2174,6 +2174,43 @@ fn main() -> eframe::Result<()> {
                     }
                 }
             }
+            // Cover every script: load all Noto Sans regular fonts found on
+            // the system as fallbacks (some library folders use glitch-art
+            // names mixing Braille, Tibetan, Georgian, Tamil, Lao, Bengali,
+            // Arabic and more).
+            let mut script_fonts: Vec<String> = Vec::new();
+            for root in ["/run/host/fonts/noto", "/usr/share/fonts/noto"] {
+                if let Ok(rd) = fs::read_dir(root) {
+                    for entry in rd.flatten() {
+                        let name = entry.file_name().to_string_lossy().to_string();
+                        if name.starts_with("NotoSans")
+                            && name.ends_with("-Regular.ttf")
+                            && !name.contains("UI-")
+                        {
+                            script_fonts.push(entry.path().to_string_lossy().to_string());
+                        }
+                    }
+                }
+            }
+            script_fonts.sort();
+            script_fonts.dedup();
+            for (i, path) in script_fonts.into_iter().enumerate() {
+                if let Ok(bytes) = fs::read(&path) {
+                    let key = format!("noto-script-{i}");
+                    fonts.font_data.insert(
+                        key.clone(),
+                        egui::FontData {
+                            font: std::borrow::Cow::Owned(bytes),
+                            index: 0,
+                            tweak: Default::default(),
+                        }
+                        .into(),
+                    );
+                    if let Some(list) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
+                        list.push(key);
+                    }
+                }
+            }
             // Symbol coverage for characters like ♪ ♫ ☆ that neither Inter nor
             // the CJK fonts contain.
             let symbol_candidates = [
