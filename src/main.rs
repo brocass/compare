@@ -1173,25 +1173,6 @@ impl App {
             {
                 s.typeahead.clear();
             }
-            ui.input(|i| {
-                for e in &i.events {
-                    match e {
-                        egui::Event::Text(text) => {
-                            s.typeahead.push_str(text);
-                            s.typeahead_at = Some(now);
-                        }
-                        egui::Event::Key {
-                            key: egui::Key::Backspace,
-                            pressed: true,
-                            ..
-                        } => {
-                            s.typeahead.pop();
-                            s.typeahead_at = Some(now);
-                        }
-                        _ => {}
-                    }
-                }
-            });
             let (arrow_up, arrow_down, enter, escape) = ui.input(|i| {
                 (
                     i.key_pressed(egui::Key::ArrowUp),
@@ -1204,6 +1185,31 @@ impl App {
                 s.typeahead.clear();
                 s.last_clicked = None;
             }
+            // Jump only when a NEW character arrived this frame — otherwise
+            // the search would re-run every frame and walk the selection to
+            // the last match within its 1-second window.
+            let mut jumped = false;
+            ui.input(|i| {
+                for e in &i.events {
+                    match e {
+                        egui::Event::Text(text) => {
+                            s.typeahead.push_str(text);
+                            s.typeahead_at = Some(now);
+                            jumped = true;
+                        }
+                        egui::Event::Key {
+                            key: egui::Key::Backspace,
+                            pressed: true,
+                            ..
+                        } => {
+                            s.typeahead.pop();
+                            s.typeahead_at = Some(now);
+                            jumped = true;
+                        }
+                        _ => {}
+                    }
+                }
+            });
             let anchor_idx = s
                 .last_clicked
                 .as_ref()
@@ -1244,9 +1250,10 @@ impl App {
 
             // Type-ahead: jump to the next visible row whose name starts with
             // the typed letters (first word or any word start), wrapping from
-            // the current position.
+            // the current position. Navigation follows the ALPHABET, not the
+            // current sort column, so letter jumps stay predictable.
             let typeahead = s.typeahead.clone();
-            if !typeahead.is_empty() {
+            if jumped && !typeahead.is_empty() {
                 let needle = typeahead.to_lowercase();
                 let matches = |name: &str| -> bool {
                     let name = name.to_lowercase();
@@ -1258,9 +1265,13 @@ impl App {
                 };
                 let n_vis = vis.len();
                 if n_vis > 0 {
-                    let start = anchor_idx.map_or(0, |p| (p + 1) % n_vis);
+                    let mut alpha: Vec<usize> = (0..n_vis).collect();
+                    alpha.sort_by_key(|&i| vis[i].name.to_lowercase());
+                    let start = anchor_idx
+                        .and_then(|i| alpha.iter().position(|&p| p == i))
+                        .map_or(0, |p| (p + 1) % n_vis);
                     for off in 0..n_vis {
-                        let idx = (start + off) % n_vis;
+                        let idx = alpha[(start + off) % n_vis];
                         if matches(&vis[idx].name) {
                             s.selected.clear();
                             s.selected.insert(vis[idx].rel.clone());

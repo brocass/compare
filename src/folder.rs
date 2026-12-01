@@ -2175,9 +2175,12 @@ impl FolderSession {
 static SAMPLE_SEQ: AtomicUsize = AtomicUsize::new(0);
 
 pub fn make_sample() -> io::Result<(String, String)> {
-    // Unique per call so parallel tests do not delete each other's folders.
+    // Unique per call so parallel tests do not delete each other's folders;
+    // still cleaned first, because a previous run may have left state behind
+    // (e.g. files copied by an earlier test into the same numbered dir).
     let n = SAMPLE_SEQ.fetch_add(1, AtomicOrdering::Relaxed);
     let base = std::env::temp_dir().join(format!("compare-sample-{n}"));
+    let _ = fs::remove_dir_all(&base);
     let l = base.join("left");
     let r = base.join("right");
     fs::create_dir_all(l.join("docs"))?;
