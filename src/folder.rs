@@ -1054,6 +1054,72 @@ pub fn plan_sync(nodes: &[Node], p: Preset) -> Vec<Op> {
     ops
 }
 
+/// Expand a selected folder into operations for the rows currently visible
+/// under it (i.e. matching the active view filter), so "Differences" view +
+/// Copy only touches the differences. Hidden folders are only descended into
+/// when they still contain visible differences deeper down.
+fn expand_selected(nodes: &[Node], rel: &str, kind: OpKind, out: &mut Vec<Op>) {
+    let mut dirs = vec![rel.to_string()];
+    let mut i = 0;
+    while i < dirs.len() {
+        let parent = dirs[i].clone();
+        i += 1;
+        let child_prefix = format!("{parent}/");
+        for n in nodes {
+            let child_rel = n.rel.as_str();
+            if !child_rel.starts_with(&child_prefix)
+                || child_rel[child_prefix.len()..].contains('/')
+            {
+                continue;
+            }
+            if n.visible {
+                emit_op(n, kind, out);
+                if n.is_dir {
+                    dirs.push(n.rel.clone());
+                }
+            } else if n.is_dir
+                && nodes
+                    .iter()
+                    .any(|d| d.visible && d.rel.starts_with(&format!("{}/", n.rel)))
+            {
+                // Hidden folder, but visible differences live deeper inside.
+                dirs.push(n.rel.clone());
+            }
+        }
+    }
+}
+
+/// Emit the operation for one node, honouring what each side actually has.
+fn emit_op(n: &Node, kind: OpKind, out: &mut Vec<Op>) {
+    let ok = match kind {
+        OpKind::Copy { to_left } => {
+            if to_left {
+                n.right.is_some()
+            } else {
+                n.left.is_some()
+            }
+        }
+        OpKind::Delete { left } => {
+            if left {
+                n.left.is_some()
+            } else {
+                n.right.is_some()
+            }
+        }
+    };
+    if !ok {
+        return;
+    }
+    let (src, dst) = match kind {
+        OpKind::Copy { to_left } => copy_rels(n, to_left),
+        OpKind::Delete { left } => {
+            let s = delete_rel(n, left);
+            (s.clone(), s)
+        }
+    };
+    out.push(Op { src, dst, is_dir: n.is_dir, kind, included: true });
+}
+
 pub fn plan_selected(nodes: &[Node], selected: &HashSet<String>, kind: OpKind) -> Vec<Op> {
     let mut ops = Vec::new();
     let mut done_dirs: Vec<String> = Vec::new();
@@ -1061,36 +1127,31 @@ pub fn plan_selected(nodes: &[Node], selected: &HashSet<String>, kind: OpKind) -
         if !selected.contains(&n.rel) || under(&n.rel, &done_dirs) {
             continue;
         }
-        let ok = match kind {
-            OpKind::Copy { to_left } => {
-                if to_left {
-                    n.right.is_some()
-                } else {
-                    n.left.is_some()
+        if n.is_dir {
+            // A folder missing entirely on the destination side is one big
+            // difference: a single recursive copy op covers everything in it.
+            let orphan_for_copy = match kind {
+                OpKind::Copy { to_left } => {
+                    if to_left {
+                        n.left.is_none()
+                    } else {
+                        n.right.is_none()
+                    }
                 }
+                OpKind::Delete { .. } => false,
+            };
+            if orphan_for_copy {
+                emit_op(n, kind, &mut ops);
+                done_dirs.push(n.rel.clone());
+                continue;
             }
-            OpKind::Delete { left } => {
-                if left {
-                    n.left.is_some()
-                } else {
-                    n.right.is_some()
-                }
-            }
-        };
-        if !ok {
+            // Differences-aware expansion: only the rows the view currently
+            // shows (in Differences view: only what actually differs).
+            expand_selected(nodes, &n.rel, kind, &mut ops);
+            done_dirs.push(n.rel.clone());
             continue;
         }
-        if n.is_dir {
-            done_dirs.push(n.rel.clone());
-        }
-        let (src, dst) = match kind {
-            OpKind::Copy { to_left } => copy_rels(n, to_left),
-            OpKind::Delete { left } => {
-                let s = delete_rel(n, left);
-                (s.clone(), s)
-            }
-        };
-        ops.push(Op { src, dst, is_dir: n.is_dir, kind, included: true });
+        emit_op(n, kind, &mut ops);
     }
     ops
 }
@@ -2378,6 +2439,50 @@ mod tests {
         assert_eq!(s.scan_entries[0], pre_entries);
         assert!(s.map["only-left.txt"].right.is_none());
         assert!(s.map["only-left.txt"].left.is_some());
+    }
+
+    #[test]
+    fn copy_selected_folder_in_differences_view_copies_only_differences() {
+        let base = std::env::temp_dir().join(format!("compare-diffcopy-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let l = base.join("left");
+        let r = base.join("right");
+        // Wild Nothing: identical files + one differing file.
+        fs::create_dir_all(l.join("Wild Nothing")).unwrap();
+        fs::create_dir_all(r.join("Wild Nothing")).unwrap();
+        fs::write(l.join("Wild Nothing").join("same.txt"), b"same").unwrap();
+        fs::write(r.join("Wild Nothing").join("same.txt"), b"same").unwrap();
+        fs::write(l.join("Wild Nothing").join("diff.txt"), b"left version").unwrap();
+        fs::write(r.join("Wild Nothing").join("diff.txt"), b"right version").unwrap();
+        // A whole left-only album folder (orphan on the right).
+        fs::create_dir_all(l.join("Wild Nothing").join("Indigo [2018]")).unwrap();
+        fs::write(
+            l.join("Wild Nothing").join("Indigo [2018]").join("track.flac"),
+            b"album",
+        )
+        .unwrap();
+
+        let mut s = FolderSession::new(
+            l.to_string_lossy().to_string(),
+            r.to_string_lossy().to_string(),
+        );
+        s.opts.expand_on_load = true;
+        s.compare();
+        s.view = View::Differences;
+        s.refresh();
+        s.selected
+            .insert(s.order.iter().find(|n| n.name == "Wild Nothing").unwrap().rel.clone());
+
+        let ops = plan_selected(&s.order, &s.selected, OpKind::Copy { to_left: false });
+        let rels: Vec<&str> = ops.iter().map(|o| o.dst.as_str()).collect();
+
+        // The differing file and the orphan album folder are copied...
+        assert!(rels.contains(&"Wild Nothing/diff.txt"), "{rels:?}");
+        assert!(rels.contains(&"Wild Nothing/Indigo [2018]"), "{rels:?}");
+        // ...but the identical file is not.
+        assert!(!rels.contains(&"Wild Nothing/same.txt"), "{rels:?}");
+        // And no whole-folder copy op that would drag identical files along.
+        assert!(!rels.contains(&"Wild Nothing"), "{rels:?}");
     }
 
     #[test]
