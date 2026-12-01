@@ -1809,6 +1809,7 @@ fn main() -> eframe::Result<()> {
 
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Compare")
+        .with_app_id("compareapp")
         .with_inner_size([1280.0, 800.0]);
     if let Some(icon) = app_icon() {
         viewport = viewport.with_icon(std::sync::Arc::new(icon));

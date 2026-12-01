@@ -29,29 +29,26 @@ A Beyond Compare–style comparison tool for Linux, built with Rust + egui/efram
 Any Linux, no administrator rights needed:
 
 ```sh
-tar -xzf compare-<version>-linux-x86_64.tar.gz
-cd compare-<version>-linux-x86_64
+tar -xzf compareapp-<version>-linux-x86_64.tar.gz
+cd compareapp-<version>-linux-x86_64
 ./install.sh
 ```
 
-This puts `compare` in `~/.local/bin` and adds a launcher to your app menu.
+This puts `compareapp` in `~/.local/bin` (named to avoid a clash with ImageMagick's `compare` utility) and adds a launcher to your app menu.
 Uninstall with `./install.sh --uninstall`.
 
 On Arch-based systems (such as Omarchy):
 
 ```sh
-cd app && makepkg -f --noconfirm && sudo pacman -U compare-<version>-1-x86_64.pkg.tar.zst
+cd app && makepkg -f --noconfirm && sudo pacman -U compareapp-<version>-1-x86_64.pkg.tar.zst
 ```
-
-Note: the `compare` command may collide with ImageMagick's `compare` utility on
-some systems; the app menu launcher always uses the full installed path.
 
 ## Building
 
 ```sh
 cd app
 cargo build --release
-sh package.sh   # writes dist/compare-<version>-linux-x86_64.tar.gz
+sh package.sh   # writes dist/compareapp-<version>-linux-x86_64.tar.gz
 ```
 
 ## Usage
