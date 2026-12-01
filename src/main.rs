@@ -410,9 +410,9 @@ fn tool_button(
     let galley = ui
         .painter()
         .layout_no_wrap(label.to_owned(), caption_font.clone(), Color32::WHITE);
-    let mut width = galley.size().x.max(22.0) + 12.0;
+    let mut width = galley.size().x.max(22.0) + 6.0;
     if menu {
-        width += 8.0;
+        width += 6.0;
     }
     let size = Vec2::new(width, 36.0);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
@@ -823,6 +823,9 @@ impl App {
         let mut apply_filters = false;
         let mut open_rel_peek: Option<String> = None;
         ui.horizontal_wrapped(|ui| {
+            // Tight spacing so the whole toolbar fits one line at the default
+            // window size.
+            ui.spacing_mut().item_spacing.x = 2.0;
             if tool_button(ui, &bc.home, "Home", true, false, false).clicked() {
                 deferred = Some(TAction::Home);
             }
@@ -911,7 +914,7 @@ impl App {
             ui.label("Filters:");
             let resp = ui.add(
                 egui::TextEdit::singleline(&mut s.masks_text)
-                    .desired_width(150.0)
+                    .desired_width(120.0)
                     .hint_text("*.*"),
             );
             if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
