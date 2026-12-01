@@ -1077,9 +1077,10 @@ fn expand_selected(nodes: &[&Node], rel: &str, kind: OpKind, out: &mut Vec<Op>, 
                 continue;
             }
             if n.is_dir {
-                // A folder missing on the destination side: everything in it is
-                // a difference — one recursive op covers it.
-                let orphan_for_copy = match kind {
+                // A folder that is entirely missing on the other side is one
+                // big difference for this operation: copy it wholesale, or
+                // delete it wholesale (recursively).
+                let whole_op = match kind {
                     OpKind::Copy { to_left } => {
                         if to_left {
                             n.left.is_none()
@@ -1087,9 +1088,15 @@ fn expand_selected(nodes: &[&Node], rel: &str, kind: OpKind, out: &mut Vec<Op>, 
                             n.right.is_none()
                         }
                     }
-                    OpKind::Delete { .. } => false,
+                    OpKind::Delete { left } => {
+                        if left {
+                            n.right.is_none()
+                        } else {
+                            n.left.is_none()
+                        }
+                    }
                 };
-                if orphan_for_copy {
+                if whole_op {
                     emit_op(n, kind, out, emitted);
                 } else {
                     // Exists on both sides: descend, only the differing files
@@ -1146,9 +1153,10 @@ pub fn plan_selected(nodes: &[&Node], selected: &HashSet<String>, kind: OpKind) 
             continue;
         }
         if n.is_dir {
-            // A folder missing entirely on the destination side is one big
-            // difference: a single recursive copy op covers everything in it.
-            let orphan_for_copy = match kind {
+            // A folder that is entirely missing on the other side is one big
+            // difference: a single op (recursive copy or delete) covers
+            // everything in it.
+            let whole_op = match kind {
                 OpKind::Copy { to_left } => {
                     if to_left {
                         n.left.is_none()
@@ -1156,9 +1164,15 @@ pub fn plan_selected(nodes: &[&Node], selected: &HashSet<String>, kind: OpKind) 
                         n.right.is_none()
                     }
                 }
-                OpKind::Delete { .. } => false,
+                OpKind::Delete { left } => {
+                    if left {
+                        n.right.is_none()
+                    } else {
+                        n.left.is_none()
+                    }
+                }
             };
-            if orphan_for_copy {
+            if whole_op {
                 emit_op(n, kind, &mut ops, &mut emitted);
                 done_dirs.push(n.rel.clone());
                 continue;
@@ -1797,16 +1811,25 @@ impl FolderSession {
             kids.entry(parent_rel(&node.rel).to_string()).or_default().push(node.status);
         }
 
-        for node in self.map.values_mut() {
-            if !node.is_dir {
-                continue;
-            }
+        // Directories deepest-first: children are folded into their parents'
+        // status, so a parent must be computed after its children (one pass
+        // converges; key order would leave stale parents on the last pass).
+        let mut dir_keys: Vec<String> = self
+            .map
+            .keys()
+            .filter(|k| self.map.get(k.as_str()).map_or(false, |n| n.is_dir))
+            .cloned()
+            .collect();
+        dir_keys.sort_by_key(|k| std::cmp::Reverse(k.matches('/').count()));
+
+        for key in dir_keys {
+            let Some(node) = self.map.get_mut(&key) else { continue; };
             let mut left_only = node.right.is_none();
             let mut right_only = node.left.is_none();
             let mut left_newer = false;
             let mut right_newer = false;
             let mut different = false;
-            if let Some(statuses) = kids.get(&node.rel) {
+            if let Some(statuses) = kids.get(node.rel.as_str()) {
                 for &status in statuses {
                     match status {
                         Status::Same => {}
@@ -1818,7 +1841,7 @@ impl FolderSession {
                     }
                 }
             }
-            node.status = if left_only && right_only {
+            let new_status = if left_only && right_only {
                 Status::Different
             } else if left_only {
                 Status::LeftOrphan
@@ -1853,6 +1876,22 @@ impl FolderSession {
             }
             node.left_tint = lt;
             node.right_tint = rt;
+            // Keep the snapshot in sync: this folder's own entry, and its
+            // parent's entry (the parent is processed later in this pass
+            // because of the deepest-first order).
+            let old_status = node.status;
+            node.status = new_status;
+            if let Some(v) = kids.get_mut(node.rel.as_str()) {
+                if let Some(slot) = v.iter_mut().position(|s| *s == old_status) {
+                    v[slot] = new_status;
+                }
+            }
+            let parent = parent_rel(node.rel.as_str());
+            if let Some(v) = kids.get_mut(parent) {
+                if let Some(slot) = v.iter_mut().position(|s| *s == old_status) {
+                    v[slot] = new_status;
+                }
+            }
             // A folder icon fills in once every side that has the folder has
             // finished listing it (lazy mode keeps unlisted folders hollow).
             node.scanned = node.left.as_ref().map_or(true, |_| done.contains(&(true, node.rel.clone())))
@@ -2593,6 +2632,105 @@ mod tests {
         let node = s.map.get("only-left.txt").unwrap();
         assert_eq!(node.status, Status::Same);
         assert!(!node.visible, "copied pair must leave the Differences view");
+    }
+
+    #[test]
+    fn copy_folders_to_right_then_refresh() {
+        let base = std::env::temp_dir().join(format!("compare-dirsync-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let l = base.join("left");
+        let r = base.join("right");
+        // Left: two artist folders with albums and loose files.
+        fs::create_dir_all(l.join("MOY").join("Dynamics Of Acid [2026]")).unwrap();
+        fs::write(l.join("MOY").join("artist.nfo"), b"moy").unwrap();
+        fs::write(l.join("MOY").join("Dynamics Of Acid [2026]").join("01.flac"), b"1").unwrap();
+        fs::create_dir_all(l.join("TROPICS").join("Nocturnal Souls [2018]")).unwrap();
+        fs::create_dir_all(l.join("TROPICS").join("Nothing Strange [2023]")).unwrap();
+        fs::create_dir_all(l.join("TROPICS").join("Rapture [2015]")).unwrap();
+        fs::write(l.join("TROPICS").join("Nocturnal Souls [2018]").join("a.mp3"), b"a").unwrap();
+        fs::write(l.join("TROPICS").join("Nothing Strange [2023]").join("b.mp3"), b"b").unwrap();
+        fs::write(l.join("TROPICS").join("Rapture [2015]").join("c.mp3"), b"c").unwrap();
+
+        let mut s = FolderSession::new(
+            l.to_string_lossy().to_string(),
+            r.to_string_lossy().to_string(),
+        );
+        s.opts.expand_on_load = true;
+        s.compare();
+
+        // Select both artist folders and copy to right.
+        s.selected.insert(s.map.keys().find(|k| *k == "moy").unwrap().clone());
+        s.selected.insert(s.map.keys().find(|k| *k == "tropics").unwrap().clone());
+        let ops = plan_selected(
+            &s.map.values().collect::<Vec<_>>(),
+            &s.selected,
+            OpKind::Copy { to_left: false },
+        );
+
+        let (_, errors) = apply_ops(&ops, &Path::new(&l), &Path::new(&r));
+        assert!(errors.is_empty(), "{errors:?}");
+        s.refresh_after_ops(&ops);
+
+        // Wait for the background subtree scans to finish.
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while s.scanning && Instant::now() < deadline {
+            s.poll_scan();
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!s.scanning, "subtree scan never finished");
+        s.finalize_pass();
+
+        let moy = s.map.get("moy").unwrap();
+        assert!(moy.left.is_some() && moy.right.is_some(), "MOY must gain a right side");
+        let tropics = s.map.get("tropics").unwrap();
+        assert!(tropics.left.is_some() && tropics.right.is_some(), "TROPICS must gain a right side");
+        assert_eq!(moy.status, Status::Same, "MOY children all copied");
+        assert_eq!(tropics.status, Status::Same, "TROPICS children all copied");
+
+        // Every child pair must now match, and nothing new may appear on the
+        // right that is not on the left.
+        for n in s.map.values() {
+            if n.is_dir || !n.visible {
+                continue;
+            }
+            assert!(
+                !(n.left.is_some() ^ n.right.is_some()),
+                "orphan child after folder copy: {} (l={:?} r={:?})",
+                n.rel,
+                n.left.as_ref().map(|x| &x.rel),
+                n.right.as_ref().map(|x| &x.rel),
+            );
+        }
+        assert!(
+            !std::path::Path::new(&r).join("Tropics").exists()
+                && !std::path::Path::new(&r).join("MOY").join("Tropics").exists(),
+            "no stray mixed-case folder may be created"
+        );
+
+        // A stray right-only folder with empty album dirs (like the Tidarr
+        // case) must be deletable via Delete on right.
+        fs::create_dir_all(r.join("Tropics").join("Nocturnal Souls [2018]")).unwrap();
+        s.start_compare();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while s.scanning && Instant::now() < deadline {
+            s.poll_scan();
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(s.map.contains_key("Tropics"), "stray folder node must exist");
+        s.selected.insert("Tropics".to_string());
+        let ops = plan_selected(
+            &s.map.values().collect::<Vec<_>>(),
+            &s.selected,
+            OpKind::Delete { left: false },
+        );
+        assert!(!ops.is_empty(), "the stray folder must be deletable");
+        let (_, errors) = apply_ops(&ops, &Path::new(&l), &Path::new(&r));
+        assert!(errors.is_empty(), "{errors:?}");
+        s.refresh_after_ops(&ops);
+        assert!(
+            !std::path::Path::new(&r).join("Tropics").exists(),
+            "the stray folder must be gone from disk"
+        );
     }
 
     #[test]

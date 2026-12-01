@@ -1744,7 +1744,7 @@ fn fmt_time(t: std::time::SystemTime) -> String {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let mo = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = if mo <= 2 { y + 1 } else { y };
-    format!("{y:04}-{mo:02}-{d:02} {h:02}:{m:02}")
+    format!("{d:02}/{mo:02}/{y:04} {h:02}:{m:02}")
 }
 
 impl eframe::App for App {
