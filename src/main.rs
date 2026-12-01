@@ -1048,42 +1048,40 @@ impl App {
         let mut browse_left = false;
         let mut browse_right = false;
         let mut rescan = false;
-        ui.columns(2, |cols| {
-            cols[0].horizontal(|ui| {
-                if icon_button(ui, &bc.browse).clicked() {
-                    browse_left = true;
-                }
-                if icon_button(ui, &bc.up).clicked() {
-                    up_left = true;
-                }
-                let response = ui.add(
-                    egui::TextEdit::singleline(&mut s.left)
-                        .desired_width(f32::INFINITY)
-                        .interactive(! s.locked)
-                        .hint_text("Folder on the left — press Enter to scan"),
-                );
-                if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    rescan = true;
-                }
-            });
-            cols[1].horizontal(|ui| {
-                if icon_button(ui, &bc.browse).clicked() {
-                    browse_right = true;
-                }
-                if icon_button(ui, &bc.up).clicked() {
-                    up_right = true;
-                }
-                let response = ui.add(
-                    egui::TextEdit::singleline(&mut s.right)
-                        .desired_width(f32::INFINITY)
-                        .interactive(! s.locked)
-                        .hint_text("Folder on the right — press Enter to scan"),
-                );
-                if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    rescan = true;
-                }
-            });
+        // Match the geometry of the table below so the path boxes line up:
+        // browse starts above the Name column, the box ends where Modified
+        // ends, and an equal gap is left for the center column.
+        let scroll_w = ui.spacing().scroll.allocated_width();
+        let avail_w = ui.available_rect_before_wrap().width() - scroll_w;
+        let col_spacing = ui.spacing().item_spacing.x; // matches the table
+        let fixed_cols = 72.0 + 116.0 + 30.0 + 72.0 + 116.0;
+        let name_w = ((avail_w - fixed_cols - col_spacing * 6.0) / 2.0).max(120.0);
+        let path_w = name_w + 152.0; // browse(20) + up(20) + path, aligned to the columns
+        let build_side = |ui: &mut egui::Ui, side: &mut String, browse: &mut bool, up: &mut bool, rescan: &mut bool, hint: &str, locked: bool| {
+            ui.spacing_mut().item_spacing.x = 3.0;
+            if icon_button(ui, &bc.browse).clicked() {
+                *browse = true;
+            }
+            if icon_button(ui, &bc.up).clicked() {
+                *up = true;
+            }
+            let response = ui.add(
+                egui::TextEdit::singleline(side)
+                    .desired_width(path_w)
+                    .interactive(!locked)
+                    .hint_text(hint),
+            );
+            if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                *rescan = true;
+            }
+        };
+        ui.horizontal(|ui| {
+            build_side(ui, &mut s.left, &mut browse_left, &mut up_left, &mut rescan, "Folder on the left — press Enter to scan", s.locked);
+            // Gap so the right group starts exactly above the Right name column.
+            ui.add_space(39.0);
+            build_side(ui, &mut s.right, &mut browse_right, &mut up_right, &mut rescan, "Folder on the right — press Enter to scan", s.locked);
         });
+
         if up_left {
             if let Some(p) = Path::new(s.left.trim()).parent() {
                 s.left = p.to_string_lossy().to_string();
