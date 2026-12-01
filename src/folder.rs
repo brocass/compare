@@ -35,7 +35,7 @@ impl Status {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[allow(dead_code)]
 pub enum View {
     All,
@@ -918,7 +918,7 @@ fn tree_order(
     out
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[allow(dead_code)]
 pub enum Preset {
     UpdateLeft,
@@ -949,13 +949,13 @@ impl Preset {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum OpKind {
     Copy { to_left: bool },
     Delete { left: bool },
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct Op {
     pub src: String,
     pub dst: String,
@@ -1054,11 +1054,15 @@ pub fn plan_sync(nodes: &[Node], p: Preset) -> Vec<Op> {
     ops
 }
 
-/// Expand a selected folder into operations for the rows currently visible
-/// under it (i.e. matching the active view filter), so "Differences" view +
-/// Copy only touches the differences. Hidden folders are only descended into
-/// when they still contain visible differences deeper down.
-fn expand_selected(nodes: &[Node], rel: &str, kind: OpKind, out: &mut Vec<Op>) {
+/// Expand a selected folder into operations for the rows matching the active
+/// view filter, so "Differences" view + Copy only touches the differences.
+///
+/// Folders that exist on both sides are only descended into (never copied as a
+/// whole), so the op list shows exactly the differing files. A folder missing
+/// entirely on the destination side is one big difference and is emitted as a
+/// single recursive copy op. Works regardless of whether the folder is
+/// collapsed in the view.
+fn expand_selected(nodes: &[&Node], rel: &str, kind: OpKind, out: &mut Vec<Op>, emitted: &mut HashSet<String>) {
     let mut dirs = vec![rel.to_string()];
     let mut i = 0;
     while i < dirs.len() {
@@ -1072,25 +1076,35 @@ fn expand_selected(nodes: &[Node], rel: &str, kind: OpKind, out: &mut Vec<Op>) {
             {
                 continue;
             }
-            if n.visible {
-                emit_op(n, kind, out);
-                if n.is_dir {
+            if n.is_dir {
+                // A folder missing on the destination side: everything in it is
+                // a difference — one recursive op covers it.
+                let orphan_for_copy = match kind {
+                    OpKind::Copy { to_left } => {
+                        if to_left {
+                            n.left.is_none()
+                        } else {
+                            n.right.is_none()
+                        }
+                    }
+                    OpKind::Delete { .. } => false,
+                };
+                if orphan_for_copy {
+                    emit_op(n, kind, out, emitted);
+                } else {
+                    // Exists on both sides: descend, only the differing files
+                    // inside get their own ops.
                     dirs.push(n.rel.clone());
                 }
-            } else if n.is_dir
-                && nodes
-                    .iter()
-                    .any(|d| d.visible && d.rel.starts_with(&format!("{}/", n.rel)))
-            {
-                // Hidden folder, but visible differences live deeper inside.
-                dirs.push(n.rel.clone());
+            } else if n.visible {
+                emit_op(n, kind, out, emitted);
             }
         }
     }
 }
 
-/// Emit the operation for one node, honouring what each side actually has.
-fn emit_op(n: &Node, kind: OpKind, out: &mut Vec<Op>) {
+/// Emit the operation for one node, deduplicated by its source path.
+fn emit_op(n: &Node, kind: OpKind, out: &mut Vec<Op>, emitted: &mut HashSet<String>) {
     let ok = match kind {
         OpKind::Copy { to_left } => {
             if to_left {
@@ -1117,12 +1131,16 @@ fn emit_op(n: &Node, kind: OpKind, out: &mut Vec<Op>) {
             (s.clone(), s)
         }
     };
+    if !emitted.insert(format!("{kind:?}:{src}")) {
+        return;
+    }
     out.push(Op { src, dst, is_dir: n.is_dir, kind, included: true });
 }
 
-pub fn plan_selected(nodes: &[Node], selected: &HashSet<String>, kind: OpKind) -> Vec<Op> {
+pub fn plan_selected(nodes: &[&Node], selected: &HashSet<String>, kind: OpKind) -> Vec<Op> {
     let mut ops = Vec::new();
     let mut done_dirs: Vec<String> = Vec::new();
+    let mut emitted: HashSet<String> = HashSet::new();
     for n in nodes {
         if !selected.contains(&n.rel) || under(&n.rel, &done_dirs) {
             continue;
@@ -1141,17 +1159,17 @@ pub fn plan_selected(nodes: &[Node], selected: &HashSet<String>, kind: OpKind) -
                 OpKind::Delete { .. } => false,
             };
             if orphan_for_copy {
-                emit_op(n, kind, &mut ops);
+                emit_op(n, kind, &mut ops, &mut emitted);
                 done_dirs.push(n.rel.clone());
                 continue;
             }
             // Differences-aware expansion: only the rows the view currently
             // shows (in Differences view: only what actually differs).
-            expand_selected(nodes, &n.rel, kind, &mut ops);
+            expand_selected(nodes, &n.rel, kind, &mut ops, &mut emitted);
             done_dirs.push(n.rel.clone());
             continue;
         }
-        emit_op(n, kind, &mut ops);
+        emit_op(n, kind, &mut ops, &mut emitted);
     }
     ops
 }
@@ -1225,6 +1243,8 @@ pub struct FolderSession {
     pub description: String,
     /// Locked sessions refuse sync/copy/delete operations and path edits.
     pub locked: bool,
+    /// Last clicked row (anchor for Shift+click range selection).
+    pub last_clicked: Option<String>,
     map: BTreeMap<String, Node>,
     pub order: Vec<Node>,
     pub compared: bool,
@@ -1277,6 +1297,7 @@ impl FolderSession {
             collapsed: HashSet::new(),
             description: String::new(),
             locked: false,
+            last_clicked: None,
             map: BTreeMap::new(),
             order: Vec::new(),
             compared: false,
@@ -2049,7 +2070,10 @@ impl FolderSession {
     }
 
     pub fn planned_selection(&mut self, kind: OpKind) {
-        self.ops = plan_selected(&self.order, &self.selected, kind);
+        // Use the full map, not the display order, so collapsed folders still
+        // expand to their visible differences.
+        let nodes: Vec<&Node> = self.map.values().collect();
+        self.ops = plan_selected(&nodes, &self.selected, kind);
         self.ops_title = match kind {
             OpKind::Copy { to_left: true } => "Copy selected to left".to_string(),
             OpKind::Copy { to_left: false } => "Copy selected to right".to_string(),
@@ -2473,7 +2497,12 @@ mod tests {
         s.selected
             .insert(s.order.iter().find(|n| n.name == "Wild Nothing").unwrap().rel.clone());
 
-        let ops = plan_selected(&s.order, &s.selected, OpKind::Copy { to_left: false });
+        let plan = |s: &FolderSession| {
+            let nodes: Vec<&Node> = s.map.values().collect();
+            plan_selected(&nodes, &s.selected, OpKind::Copy { to_left: false })
+        };
+
+        let ops = plan(&s);
         let rels: Vec<&str> = ops.iter().map(|o| o.dst.as_str()).collect();
 
         // The differing file and the orphan album folder are copied...
@@ -2483,6 +2512,20 @@ mod tests {
         assert!(!rels.contains(&"Wild Nothing/same.txt"), "{rels:?}");
         // And no whole-folder copy op that would drag identical files along.
         assert!(!rels.contains(&"Wild Nothing"), "{rels:?}");
+
+        // Same result when the folder is COLLAPSED (children not in the
+        // display order): expansion works from the full map.
+        s.collapsed.insert(s.order.iter().find(|n| n.name == "Wild Nothing").unwrap().rel.clone());
+        s.refresh();
+        let ops = plan(&s);
+        assert_eq!(ops.len(), 2, "collapsed folder must still expand: {ops:?}");
+
+        // Selecting the folder AND its differing child must not duplicate ops.
+        s.collapsed.clear();
+        s.refresh();
+        s.selected.insert("wild nothing/diff.txt".into());
+        let ops = plan(&s);
+        assert_eq!(ops.len(), 2, "no duplicate ops for nested selections: {ops:?}");
     }
 
     #[test]

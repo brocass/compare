@@ -737,10 +737,11 @@ impl App {
 
     fn folder_view(&mut self, ui: &mut egui::Ui) {
         let mut open_rel: Option<String> = None;
-        let mut click: Option<(String, bool)> = None;
+        let mut click: Option<(String, bool, bool)> = None;
         let mut header_click: Option<usize> = None;
         let mut toggle: Option<String> = None;
         let ctrl = ui.input(|i| i.modifiers.command || i.modifiers.ctrl);
+        let shift = ui.input(|i| i.modifiers.shift);
         let bc = self.bc_icons.get_or_insert_with(|| BcIcons::load(ui.ctx()));
         let icons = self.folder_icons.get_or_insert_with(|| FolderIcons::load(ui.ctx()));
         let s = &mut self.folder_sessions[self.active_folder];
@@ -1143,6 +1144,9 @@ impl App {
         if vis.is_empty() && s.compared && s.notice.is_empty() {
             ui.label("Nothing to show: no files or folders match the view and filters. Check both folder paths above.");
         }
+        // Owned row order for the selection handlers, so the borrow of the
+        // tree ends before they mutate the session.
+        let vis_rels: Vec<String> = vis.iter().map(|n| n.rel.clone()).collect();
         let selected = &s.selected;
         let collapsed = &s.collapsed;
         let sort_col = s.sort_col;
@@ -1300,7 +1304,7 @@ impl App {
                             open_rel = Some(n.rel.clone());
                         }
                     } else if resp.clicked() {
-                        click = Some((n.rel.clone(), ctrl));
+                        click = Some((n.rel.clone(), ctrl, shift));
                     }
                 });
             });
@@ -1324,14 +1328,47 @@ impl App {
             }
             s.refresh();
         }
-        if let Some((rel, ctrl)) = click {
-            if ctrl {
-                if !s.selected.remove(&rel) {
-                    s.selected.insert(rel);
+        if let Some((rel, ctrl, shift)) = click {
+            if shift {
+                // Shift+click: extend the selection from the last clicked row
+                // (added to whatever is already selected).
+                let mut added = false;
+                if let Some(anchor) = &s.last_clicked {
+                    let a = vis_rels.iter().position(|r| r == anchor);
+                    let b = vis_rels.iter().position(|r| r == &rel);
+                    if let (Some(a), Some(b)) = (a, b) {
+                        let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+                        for r in &vis_rels[lo..=hi] {
+                            s.selected.insert(r.clone());
+                        }
+                        added = true;
+                    }
                 }
+                if !added {
+                    s.selected.insert(rel.clone());
+                }
+                s.last_clicked = Some(rel.clone());
+            } else if ctrl {
+                if !s.selected.remove(&rel) {
+                    s.selected.insert(rel.clone());
+                }
+                s.last_clicked = Some(rel.clone());
             } else {
                 s.selected.clear();
-                s.selected.insert(rel);
+                s.selected.insert(rel.clone());
+                s.last_clicked = Some(rel.clone());
+            }
+        }
+
+        // Ctrl+A: select every visible row (ignored while typing in a field).
+        if ctrl
+            && !ui.ctx().wants_keyboard_input()
+            && ui.input(|i| i.key_pressed(egui::Key::A))
+        {
+            for n in &s.order {
+                if n.visible {
+                    s.selected.insert(n.rel.clone());
+                }
             }
         }
 
