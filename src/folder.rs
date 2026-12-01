@@ -172,6 +172,9 @@ enum ScanEntry {
     },
     DirDone {
         rel: String,
+        /// The alignment key of the directory, so folded nodes find their
+        /// listing-completed mark too.
+        key: String,
     },
 }
 
@@ -222,8 +225,13 @@ fn scan_tree(
             break;
         }
         let dir = if rel.is_empty() { root.to_path_buf() } else { root.join(&rel) };
+        let dir_key = if fallback_rels.contains(&rel) {
+            rel.clone()
+        } else {
+            align_key(&rel, true, opts)
+        };
         let Ok(read) = fs::read_dir(&dir) else {
-            batch.push(ScanEntry::DirDone { rel: rel.clone() });
+            batch.push(ScanEntry::DirDone { rel: rel.clone(), key: dir_key });
             if batch.len() >= 1024 && tx.send(ScanMsg::Batch { side: left, entries: std::mem::take(&mut batch) }).is_err() {
                 return;
             }
@@ -322,7 +330,7 @@ fn scan_tree(
                 return;
             }
         }
-        batch.push(ScanEntry::DirDone { rel: rel.clone() });
+        batch.push(ScanEntry::DirDone { rel: rel.clone(), key: dir_key });
         if batch.len() >= 1024 && tx.send(ScanMsg::Batch { side: left, entries: std::mem::take(&mut batch) }).is_err() {
             return;
         }
@@ -1291,60 +1299,8 @@ impl FolderSession {
         }
     }
 
-    /// Lazy mode: scan top-level folders that exist on only one side.
-    fn scan_top_orphans(&mut self) {
-        let lroot = clean_path(&self.left);
-        let rroot = clean_path(&self.right);
-        let mut jobs = Vec::new();
-        for n in self.map.values() {
-            if !n.is_dir || !parent_rel(&n.rel).is_empty() {
-                continue;
-            }
-            if n.left.is_none() && n.right.is_some() {
-                jobs.push((rroot.clone(), n.rel.clone(), false));
-            } else if n.right.is_none() && n.left.is_some() {
-                jobs.push((lroot.clone(), n.rel.clone(), true));
-            }
-        }
-        if jobs.is_empty() {
-            return;
-        }
-        let masks = parse_masks(&self.masks_text);
-        let opts = self.opts;
-        let cancel = self
-            .scan_cancel
-            .get_or_insert_with(|| Arc::new(AtomicBool::new(false)))
-            .clone();
-        let (tx, rx) = mpsc::channel();
-        self.scan_rxs.push(rx);
-        self.lazy_pending += 1;
-        self.scanning = true;
-        thread::spawn(move || scan_subtrees(jobs, masks, opts, tx, cancel));
-    }
-
-    /// Lazy mode: scan directory subtrees on demand (user expanded them).
-    pub fn ensure_scanned(&mut self, rels: &[String]) {
-        if !self.lazy || rels.is_empty() {
-            return;
-        }
-        let lroot = clean_path(&self.left);
-        let rroot = clean_path(&self.right);
-        let mut jobs = Vec::new();
-        for rel in rels {
-            if rel.is_empty() {
-                continue;
-            }
-            if !self.dir_done.contains(&(true, rel.clone()))
-                && self.map.get(rel).map_or(false, |n| n.left.is_some())
-            {
-                jobs.push((lroot.clone(), rel.clone(), true));
-            }
-            if !self.dir_done.contains(&(false, rel.clone()))
-                && self.map.get(rel).map_or(false, |n| n.right.is_some())
-            {
-                jobs.push((rroot.clone(), rel.clone(), false));
-            }
-        }
+    /// Spawn a background sequential scan over the given subtree jobs.
+    fn spawn_subtree_scan(&mut self, jobs: Vec<(PathBuf, String, bool)>) {
         if jobs.is_empty() {
             return;
         }
@@ -1362,6 +1318,57 @@ impl FolderSession {
         self.scanning = true;
         self.last_ui_refresh = None;
         thread::spawn(move || scan_subtrees(jobs, masks, opts, tx, cancel));
+    }
+
+    /// Lazy mode: scan top-level folders that exist on only one side.
+    fn scan_top_orphans(&mut self) {
+        let lroot = clean_path(&self.left);
+        let rroot = clean_path(&self.right);
+        let mut jobs = Vec::new();
+        for n in self.map.values() {
+            if !n.is_dir || !parent_rel(&n.rel).is_empty() {
+                continue;
+            }
+            if n.left.is_none() {
+                if let Some(rs) = &n.right {
+                    jobs.push((rroot.clone(), rs.rel.clone(), false));
+                }
+            } else if n.right.is_none() {
+                if let Some(ls) = &n.left {
+                    jobs.push((lroot.clone(), ls.rel.clone(), true));
+                }
+            }
+        }
+        self.spawn_subtree_scan(jobs);
+    }
+
+    /// Lazy mode: scan directory subtrees on demand (user expanded them).
+    pub fn ensure_scanned(&mut self, rels: &[String]) {
+        if !self.lazy || rels.is_empty() {
+            return;
+        }
+        let lroot = clean_path(&self.left);
+        let rroot = clean_path(&self.right);
+        let mut jobs = Vec::new();
+        for rel in rels {
+            if rel.is_empty() {
+                continue;
+            }
+            // `rel` is the node's alignment key; scan the real per-side path.
+            if let Some(node) = self.map.get(rel) {
+                if let Some(ls) = &node.left {
+                    if !self.dir_done.contains(&(true, ls.rel.clone())) {
+                        jobs.push((lroot.clone(), ls.rel.clone(), true));
+                    }
+                }
+                if let Some(rs) = &node.right {
+                    if !self.dir_done.contains(&(false, rs.rel.clone())) {
+                        jobs.push((rroot.clone(), rs.rel.clone(), false));
+                    }
+                }
+            }
+        }
+        self.spawn_subtree_scan(jobs);
     }
 
     /// Start a background scan. Rows stream into the view as they are found.
@@ -1512,8 +1519,12 @@ impl FolderSession {
                                 }
                                 self.scan_entries[idx] += 1;
                             }
-                            ScanEntry::DirDone { rel } => {
+                            ScanEntry::DirDone { rel, key } => {
+                                // Index under both the real path (lazy
+                                // expansion checks) and the alignment key
+                                // (folded nodes).
                                 self.dir_done.insert((side, rel));
+                                self.dir_done.insert((side, key));
                             }
                         }
                     }
@@ -1805,6 +1816,123 @@ impl FolderSession {
         }
     }
 
+    /// Update the map incrementally after sync operations ran, instead of
+    /// restarting the whole scan: stat the changed nodes in place, drop the
+    /// deleted sides, and stream only the copied subtrees in the background.
+    pub fn refresh_after_ops(&mut self, ops: &[Op]) {
+        if !self.compared {
+            self.start_compare();
+            return;
+        }
+        let lroot = self.lroot();
+        let rroot = self.rroot();
+        let opts = self.opts;
+        let mut subtree_jobs: Vec<(PathBuf, String, bool)> = Vec::new();
+        let mut updates: Vec<(String, bool, Side)> = Vec::new();
+        let mut removals: Vec<(String, bool)> = Vec::new();
+
+        for op in ops.iter().filter(|o| o.included) {
+            match &op.kind {
+                OpKind::Copy { to_left } => {
+                    let dst_left = *to_left;
+                    let root = if dst_left { lroot.clone() } else { rroot.clone() };
+                    let full = root.join(&op.dst);
+                    let Ok(meta) = fs::metadata(&full) else { continue };
+                    let is_dir = meta.is_dir();
+                    let key = align_key(&op.dst, is_dir, &opts);
+                    updates.push((
+                        key,
+                        dst_left,
+                        Side {
+                            is_dir,
+                            size: if is_dir { 0 } else { meta.len() },
+                            modified: meta.modified().ok(),
+                            rel: op.dst.clone(),
+                        },
+                    ));
+                    if is_dir {
+                        subtree_jobs.push((root, op.dst.clone(), dst_left));
+                    }
+                }
+                OpKind::Delete { left } => {
+                    removals.push((op.src.clone(), *left));
+                }
+            }
+        }
+
+        // Apply deletions: clear the affected side; if nothing remains, remove
+        // the node together with its descendants and their listing marks.
+        for (real_rel, left) in removals {
+            let key = self.map.values().find_map(|n| {
+                let matches = if left {
+                    n.left.as_ref().map_or(false, |s| s.rel == real_rel)
+                } else {
+                    n.right.as_ref().map_or(false, |s| s.rel == real_rel)
+                };
+                matches.then(|| n.rel.clone())
+            });
+            let Some(key) = key else { continue };
+            let prefix = format!("{key}/");
+            let keys: Vec<String> = self
+                .map
+                .keys()
+                .filter(|k| *k == key.as_str() || k.starts_with(&prefix))
+                .cloned()
+                .collect();
+            for k in &keys {
+                if let Some(node) = self.map.get_mut(k) {
+                    if left {
+                        node.left = None;
+                    } else {
+                        node.right = None;
+                    }
+                    node.content = Content::NotNeeded;
+                }
+            }
+            for k in keys {
+                let gone = self.map.get(&k).map_or(false, |n| n.left.is_none() && n.right.is_none());
+                if gone {
+                    self.map.remove(&k);
+                    self.dir_done.remove(&(true, k.clone()));
+                    self.dir_done.remove(&(false, k.clone()));
+                    self.collapsed.remove(&k);
+                }
+            }
+        }
+
+        // Apply copies: fresh metadata for the destination side; the pair is
+        // re-evaluated (and re-checked for contents if enabled).
+        for (key, is_left, side) in updates {
+            let name = side
+                .rel
+                .rsplit('/')
+                .next()
+                .unwrap_or(&side.rel)
+                .to_string();
+            let depth = side.rel.matches('/').count();
+            let is_dir = side.is_dir;
+            let node = self
+                .map
+                .entry(key.clone())
+                .or_insert_with(|| Node::blank(key.clone(), name, depth, is_dir));
+            if is_left {
+                node.left = Some(side);
+            } else {
+                node.right = Some(side);
+            }
+            node.content = Content::NotNeeded;
+            node.scanned = true;
+        }
+
+        if subtree_jobs.is_empty() {
+            // Pure file operations: resolve immediately, no background scan.
+            self.finalize_pass();
+            self.refresh();
+        } else {
+            self.spawn_subtree_scan(subtree_jobs);
+        }
+    }
+
     pub fn dir_rels(&self) -> Vec<String> {
         self.map.values().filter(|n| n.is_dir).map(|n| n.rel.clone()).collect()
     }
@@ -1872,16 +2000,16 @@ impl FolderSession {
 
     pub fn run_ops(&mut self) {
         let (lroot, rroot) = (self.lroot(), self.rroot());
-        let (done, errors) = apply_ops(&self.ops, &lroot, &rroot);
+        let ops: Vec<Op> = std::mem::take(&mut self.ops);
+        let (done, errors) = apply_ops(&ops, &lroot, &rroot);
         let text = if errors.is_empty() {
             format!("Done: {done} operation(s) completed.")
         } else {
             format!("{done} operation(s) completed. {} failed: {}", errors.len(), errors.join("; "))
         };
         self.say(text);
-        self.ops.clear();
         self.show_ops = false;
-        self.start_compare();
+        self.refresh_after_ops(&ops);
     }
 }
 
@@ -2206,6 +2334,50 @@ mod tests {
         // The other side's copy aligns with the merged folder instead.
         let merged_child = s.order.iter().find(|n| n.rel == "dmx krew/artist.nfo").unwrap();
         assert!(merged_child.left.is_some() && merged_child.right.is_some());
+    }
+
+    #[test]
+    fn refresh_after_ops_is_incremental() {
+        let (l, r) = make_sample().unwrap();
+        let mut s = FolderSession::new(l.clone(), r.clone());
+        s.opts.expand_on_load = true;
+        s.compare();
+        let pre_entries = s.scan_entries[0];
+        assert!(pre_entries > 0);
+
+        // Copy a left-only file to the right side.
+        let ops = vec![Op {
+            src: "only-left.txt".into(),
+            dst: "only-left.txt".into(),
+            is_dir: false,
+            kind: OpKind::Copy { to_left: false },
+            included: true,
+        }];
+        let (_, errors) = apply_ops(&ops, &Path::new(&l), &Path::new(&r));
+        assert!(errors.is_empty());
+        s.refresh_after_ops(&ops);
+
+        // No full rescan happened (entry counters untouched), and the pair
+        // now exists on both sides.
+        assert_eq!(s.scan_entries[0], pre_entries);
+        let node = s.order.iter().find(|n| n.rel == "only-left.txt").unwrap();
+        assert!(node.left.is_some() && node.right.is_some());
+        assert!(node.scanned);
+
+        // Deleting it on the right drops the side without a rescan.
+        let ops = vec![Op {
+            src: "only-left.txt".into(),
+            dst: "only-left.txt".into(),
+            is_dir: false,
+            kind: OpKind::Delete { left: false },
+            included: true,
+        }];
+        let (_, errors) = apply_ops(&ops, &Path::new(&l), &Path::new(&r));
+        assert!(errors.is_empty());
+        s.refresh_after_ops(&ops);
+        assert_eq!(s.scan_entries[0], pre_entries);
+        assert!(s.map["only-left.txt"].right.is_none());
+        assert!(s.map["only-left.txt"].left.is_some());
     }
 
     #[test]
