@@ -562,6 +562,27 @@ fn session_menu_items(
     }
 }
 
+/// Open the desktop's native folder picker (XDG portal), starting in
+/// `current` when it still points at a directory. Returns None on cancel.
+fn choose_folder(current: &str, title: &str) -> Option<PathBuf> {
+    let mut dialog = rfd::FileDialog::new().set_title(title);
+    let trimmed = current.trim();
+    let start = if trimmed.is_empty() {
+        std::env::var_os("HOME").map(PathBuf::from)
+    } else {
+        let path = PathBuf::from(trimmed);
+        if path.is_dir() {
+            Some(path)
+        } else {
+            path.parent().map(Path::to_path_buf)
+        }
+    };
+    if let Some(dir) = start.filter(|p| p.is_dir()) {
+        dialog = dialog.set_directory(dir);
+    }
+    dialog.pick_folder()
+}
+
 impl App {
     fn new(shot: Option<String>) -> Self {
         let mut app = App {
@@ -1097,31 +1118,22 @@ impl App {
             }
         }
         if browse_left || browse_right {
-            let open_side = |path: &str| {
-                let target = if path.trim().is_empty() {
-                    std::env::var("HOME").unwrap_or_else(|_| "/".into())
-                } else {
-                    path.trim().to_string()
-                };
-                match std::process::Command::new("xdg-open")
-                    .arg(&target)
-                    .spawn()
-                {
-                    Ok(_) => String::new(),
-                    Err(e) => format!("Could not open the file manager at {target}: {e}"),
-                }
-            };
+            let mut picked = false;
             if browse_left {
-                let msg = open_side(&s.left);
-                if !msg.is_empty() {
-                    s.say(msg);
+                if let Some(folder) = choose_folder(&s.left, "Select the left folder to compare") {
+                    s.left = folder.to_string_lossy().to_string();
+                    picked = true;
                 }
             }
             if browse_right {
-                let msg = open_side(&s.right);
-                if !msg.is_empty() {
-                    s.say(msg);
+                if let Some(folder) = choose_folder(&s.right, "Select the right folder to compare") {
+                    s.right = folder.to_string_lossy().to_string();
+                    picked = true;
                 }
+            }
+            if picked {
+                s.start_compare();
+                self.pending_save = true;
             }
         }
         if rescan {
