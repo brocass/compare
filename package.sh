@@ -21,6 +21,7 @@ cp target/release/compare-app "$STAGE/compareapp"
 for s in 16 32 48 64 128 256 512; do
     cp "assets/icons/hicolor/compareapp-$s.png" "$STAGE/icons/"
 done
+cp -R assets/icons/omarchy "$STAGE/omarchy"
 cp package/install.sh package/compareapp.desktop package/README.txt "$STAGE/"
 chmod 755 "$STAGE/install.sh" "$STAGE/compareapp"
 

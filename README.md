@@ -26,6 +26,8 @@ A Beyond Compare–style comparison tool for Linux, built with Rust + egui/efram
 - Follows the active Omarchy theme (colors, light/dark mode, selection and
   status colours), including switching live when the theme changes; falls back
   to the original dark palette outside Omarchy
+- Ships Papercraft and Arcade icon templates so Compare's launcher icon is drawn
+  in the active Omarchy theme's colours like Omarchy's own apps
 
 ## Install
 
