@@ -2,6 +2,7 @@ mod folder;
 mod hex;
 mod media;
 mod text;
+mod theme;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -15,11 +16,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use text::TextSession;
 
-// Folder/text colors per provided icon set.
-pub(crate) const RED: Color32 = Color32::from_rgb(229, 67, 80); // #E54350 newer/different
-pub(crate) const PURPLE: Color32 = Color32::from_rgb(151, 97, 228); // #9761E4 orphan
-pub(crate) const GRAY: Color32 = Color32::from_rgb(142, 142, 142); // #8E8E8E unknown/older
-const UNKNOWN: Color32 = GRAY;
+// Status colours follow the active Omarchy theme (see theme.rs); the
+// app's original dark palette is the fallback outside Omarchy.
 
 #[derive(PartialEq, Clone, Copy)]
 enum Tab {
@@ -97,13 +95,9 @@ struct App {
 
 #[derive(Clone)]
 struct FolderIcons {
-    loading: egui::TextureHandle,
-    closed_white: egui::TextureHandle,
-    open_white: egui::TextureHandle,
-    closed_red: egui::TextureHandle,
-    open_red: egui::TextureHandle,
-    closed_purple: egui::TextureHandle,
-    open_purple: egui::TextureHandle,
+    // White source artwork, tinted with the active theme when drawn.
+    closed: egui::TextureHandle,
+    open: egui::TextureHandle,
 }
 
 fn is_text(p: &Path) -> bool {
@@ -115,36 +109,36 @@ fn is_text(p: &Path) -> bool {
 
 fn side_colors(status: Status, scanned: bool) -> (Option<Color32>, Option<Color32>) {
     if !scanned {
-        return (Some(GRAY), Some(GRAY));
+        return (Some(theme::gray()), Some(theme::gray()));
     }
     match status {
-        Status::Same => (Some(Color32::WHITE), Some(Color32::WHITE)), // white, not theme grey
-        Status::LeftNewer => (Some(RED), Some(GRAY)),
-        Status::RightNewer => (Some(GRAY), Some(RED)),
-        Status::Different => (Some(RED), Some(RED)),
-        Status::LeftOrphan => (Some(PURPLE), None),
-        Status::RightOrphan => (None, Some(PURPLE)),
+        Status::Same => (Some(theme::same()), Some(theme::same())),
+        Status::LeftNewer => (Some(theme::red()), Some(theme::gray())),
+        Status::RightNewer => (Some(theme::gray()), Some(theme::red())),
+        Status::Different => (Some(theme::red()), Some(theme::red())),
+        Status::LeftOrphan => (Some(theme::purple()), None),
+        Status::RightOrphan => (None, Some(theme::purple())),
     }
 }
 
 fn tint_color(tint: Option<Status>, _left: bool) -> Option<Color32> {
     match tint? {
         Status::Same => None,
-        Status::LeftNewer | Status::RightNewer | Status::Different => Some(RED),
-        Status::LeftOrphan | Status::RightOrphan => Some(PURPLE),
+        Status::LeftNewer | Status::RightNewer | Status::Different => Some(theme::red()),
+        Status::LeftOrphan | Status::RightOrphan => Some(theme::purple()),
     }
 }
 
 fn status_glyph(n: &Node, _ui: &egui::Ui) -> (&'static str, Color32) {
     if !n.scanned {
-        return ("?", UNKNOWN);
+        return ("?", theme::gray());
     }    match n.status {
-        Status::Same => ("=", Color32::WHITE),
-        Status::LeftNewer => ("<", RED),
-        Status::RightNewer => (">", RED),
-        Status::Different => ("!=", RED),
-        Status::LeftOrphan => ("<", PURPLE),
-        Status::RightOrphan => (">", PURPLE),
+        Status::Same => ("=", theme::same()),
+        Status::LeftNewer => ("<", theme::red()),
+        Status::RightNewer => (">", theme::red()),
+        Status::Different => ("!=", theme::red()),
+        Status::LeftOrphan => ("<", theme::purple()),
+        Status::RightOrphan => (">", theme::purple()),
     }
 }
 
@@ -160,25 +154,13 @@ fn load_png(ctx: &egui::Context, name: &str, bytes: &[u8]) -> egui::TextureHandl
 impl FolderIcons {
     fn load(ctx: &egui::Context) -> Self {
         FolderIcons {
-            loading: load_png(ctx, "folder-loading", include_bytes!("../assets/icons/loading-folder-250-grey.png")),
-            closed_white: load_png(ctx, "folder-closed-white", include_bytes!("../assets/icons/closed-folder-250-white.png")),
-            open_white: load_png(ctx, "folder-open-white", include_bytes!("../assets/icons/open-folder-250-white.png")),
-            closed_red: load_png(ctx, "folder-closed-red", include_bytes!("../assets/icons/closed-folder-250-red.png")),
-            open_red: load_png(ctx, "folder-open-red", include_bytes!("../assets/icons/open-folder-250-red.png")),
-            closed_purple: load_png(ctx, "folder-closed-purple", include_bytes!("../assets/icons/closed-folder-250-purple.png")),
-            open_purple: load_png(ctx, "folder-open-purple", include_bytes!("../assets/icons/open-folder-250-purple.png")),
+            closed: load_png(ctx, "folder-closed", include_bytes!("../assets/icons/closed-folder-250-white.png")),
+            open: load_png(ctx, "folder-open", include_bytes!("../assets/icons/open-folder-250-white.png")),
         }
     }
 
-    fn texture(&self, scanned: bool, expanded: bool, tint: Option<Status>) -> &egui::TextureHandle {
-        if !scanned {
-            return &self.loading;
-        }
-        match tint {
-            Some(Status::LeftOrphan | Status::RightOrphan) => if expanded { &self.open_purple } else { &self.closed_purple },
-            Some(Status::LeftNewer | Status::RightNewer | Status::Different) => if expanded { &self.open_red } else { &self.closed_red },
-            _ => if expanded { &self.open_white } else { &self.closed_white },
-        }
+    fn texture(&self, expanded: bool) -> &egui::TextureHandle {
+        if expanded { &self.open } else { &self.closed }
     }
 }
 
@@ -186,8 +168,17 @@ fn folder_icon(ui: &mut egui::Ui, icons: Option<&FolderIcons>, scanned: bool, ex
     let size = Vec2::new(18.0, 18.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
     if let Some(icons) = icons {
-        let tex = icons.texture(scanned, expanded, tint);
-        ui.painter().image(tex.id(), rect, Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+        let tex = icons.texture(expanded);
+        let color = if !scanned {
+            theme::gray()
+        } else {
+            match tint {
+                Some(Status::LeftOrphan | Status::RightOrphan) => theme::purple(),
+                Some(Status::LeftNewer | Status::RightNewer | Status::Different) => theme::red(),
+                _ => theme::same(),
+            }
+        };
+        ui.painter().image(tex.id(), rect, Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), color);
     }
     response
 }
@@ -414,7 +405,7 @@ fn tool_button(
     let caption_font = egui::FontId::proportional(10.0);
     let galley = ui
         .painter()
-        .layout_no_wrap(label.to_owned(), caption_font.clone(), Color32::WHITE);
+        .layout_no_wrap(label.to_owned(), caption_font.clone(), ui.visuals().text_color());
     let mut width = galley.size().x.max(22.0) + 6.0;
     if menu {
         width += 6.0;
@@ -432,9 +423,9 @@ fn tool_button(
     }
 
     let tint = if enabled {
-        Color32::WHITE
+        ui.visuals().text_color()
     } else {
-        Color32::from_rgb(120, 120, 120)
+        ui.visuals().weak_text_color()
     };
     let icon_rect = Rect::from_center_size(
         egui::pos2(rect.center().x, rect.min.y + 11.0),
@@ -477,7 +468,7 @@ fn icon_button(ui: &mut egui::Ui, tex: &egui::TextureHandle) -> egui::Response {
         tex.id(),
         rect,
         Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-        Color32::WHITE,
+        ui.visuals().text_color(),
     );
     resp
 }
@@ -1153,7 +1144,7 @@ impl App {
         ui.separator();
 
         if !s.notice.is_empty() {
-            ui.colored_label(RED, &s.notice);
+            ui.colored_label(theme::red(), &s.notice);
         }
         let vis: Vec<&folder::Node> = s.order.iter().filter(|n| n.visible).collect();
         if vis.is_empty() && s.compared && s.notice.is_empty() {
@@ -1349,7 +1340,7 @@ impl App {
                         (tint_color(n.left_tint, true), tint_color(n.right_tint, false))
                     } else if n.content == folder::Content::Checking {
                         // Contents still being read in the background: grey.
-                        (Some(GRAY), Some(GRAY))
+                        (Some(theme::gray()), Some(theme::gray()))
                     } else {
                         side_colors(n.status, n.scanned)
                     };
@@ -1371,7 +1362,7 @@ impl App {
                                 // Expansion is via double-click on the row, not the icon.
                                 folder_icon(ui, Some(icons), n.scanned, !collapsed.contains(&n.rel), tint);
                                 // Folder names stay white once scanned; gray while loading.
-                                let dir_text = if n.scanned { Color32::WHITE } else { GRAY };
+                                let dir_text = if n.scanned { theme::same() } else { theme::gray() };
                                 ui.label(RichText::new(&n.name).color(dir_text));
                             } else {
                                 file_icon(ui, color);
@@ -1405,7 +1396,7 @@ impl App {
                     row.col(|ui| {
                         let checking = n.content == folder::Content::Checking;
                         let (glyph, color) = if checking {
-                            ("?", UNKNOWN)
+                            ("?", theme::gray())
                         } else {
                             status_glyph(n, ui)
                         };
@@ -1558,12 +1549,12 @@ impl App {
                             ui.label(text);
                         });
                     };
-                    row(ui, ui.visuals().text_color(), "Same (white)");
-                    row(ui, GRAY, "Unknown or older (grey while loading)");
-                    row(ui, PURPLE, "Orphan — does not exist on the other side");
-                    row(ui, RED, "Newer or different");
+                    row(ui, ui.visuals().text_color(), "Same");
+                    row(ui, theme::gray(), "Unknown or older (grey while loading)");
+                    row(ui, theme::purple(), "Orphan — does not exist on the other side");
+                    row(ui, theme::red(), "Newer or different");
                     ui.separator();
-                    ui.label("Grey loading folders turn white (or purple/red) once the background scan has read their contents.");
+                    ui.label("Loading folders are grey until the background scan has read their contents, then take their status colour.");
                 });
         }
 
@@ -1885,6 +1876,7 @@ fn fmt_time(t: std::time::SystemTime) -> String {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        theme::sync(ctx);
         let mut new_session = false;
         let mut close_folder = None;
         egui::TopBottomPanel::top("tabs").show(ctx, |ui| {
@@ -2085,17 +2077,22 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(move |cc| {
             // Beyond Compare density: small body text and tighter widgets.
-            let mut style = (*cc.egui_ctx.style()).clone();
-            style.text_styles = [
-                (egui::TextStyle::Heading, egui::FontId::proportional(14.0)),
-                (egui::TextStyle::Body, egui::FontId::proportional(11.0)),
-                (egui::TextStyle::Button, egui::FontId::proportional(11.0)),
-                (egui::TextStyle::Small, egui::FontId::proportional(9.5)),
-            ]
-            .into();
-            // Text must not be selectable: clicks select rows, never words.
-            style.interaction.selectable_labels = false;
-            cc.egui_ctx.set_style(style);
+            // Apply to both system light/dark style slots so a desktop
+            // theme change can never reset the app's own typography.
+            cc.egui_ctx.all_styles_mut(|style| {
+                style.text_styles = [
+                    (egui::TextStyle::Heading, egui::FontId::proportional(14.0)),
+                    (egui::TextStyle::Body, egui::FontId::proportional(11.0)),
+                    (egui::TextStyle::Button, egui::FontId::proportional(11.0)),
+                    (egui::TextStyle::Small, egui::FontId::proportional(9.5)),
+                ]
+                .into();
+                // Text must not be selectable: clicks select rows, never words.
+                style.interaction.selectable_labels = false;
+            });
+            // Follow the currently installed Omarchy theme (falls back to
+            // the app's original dark palette outside Omarchy).
+            theme::init(&cc.egui_ctx);
 
             // The app's own UI font (Inter, bundled like Tag:Rename), with
             // system fallbacks appended: emoji, then a CJK font, then the

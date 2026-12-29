@@ -1,4 +1,4 @@
-use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Vec2};
+use eframe::egui::{self, Align2, FontId, Pos2, Rect, Sense, Vec2};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -88,8 +88,8 @@ impl HexSession {
             sa = sa.vertical_scroll_offset(o);
         }
         let text_color = ui.visuals().text_color();
-        let diff_bg = Color32::from_rgb(120, 40, 40);
-        let gray = Color32::from_gray(150);
+        let diff_bg = crate::theme::current().hex_diff_bg();
+        let gray = crate::theme::gray();
         let left = &self.left;
         let right = &self.right;
         let diff_rows = &self.diff_rows;

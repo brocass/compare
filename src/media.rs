@@ -799,7 +799,7 @@ impl MediaSession {
             if diff {
                 *out += 1;
             }
-            let lc = if diff { crate::RED } else { egui::Color32::WHITE };
+            let lc = if diff { crate::theme::red() } else { crate::theme::same() };
             ui.label(name);
             ui.label(RichText::new(l).color(lc));
             ui.label(RichText::new(r).color(lc));
@@ -846,7 +846,7 @@ impl MediaSession {
 
         ui.add_space(8.0);
         if diff_count == 0 {
-            ui.colored_label(egui::Color32::WHITE, "Metadata is identical.");
+            ui.colored_label(crate::theme::same(), "Metadata is identical.");
         } else {
             ui.label(format!("{diff_count} difference(s)."));
         }

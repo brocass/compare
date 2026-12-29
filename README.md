@@ -23,6 +23,9 @@ A Beyond Compare–style comparison tool for Linux, built with Rust + egui/efram
 - Optional lazy scanning (top level first, subfolders read when expanded)
 - Inter UI font bundled, with system Noto CJK + symbol fallbacks so every
   language renders
+- Follows the active Omarchy theme (colors, light/dark mode, selection and
+  status colours), including switching live when the theme changes; falls back
+  to the original dark palette outside Omarchy
 
 ## Install
 

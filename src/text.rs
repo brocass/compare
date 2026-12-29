@@ -1,4 +1,4 @@
-use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Vec2};
+use eframe::egui::{self, Align2, FontId, Pos2, Rect, Sense, Vec2};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -381,7 +381,7 @@ impl TextSession {
         }
         let total = self.view.len();
         let text_color = ui.visuals().text_color();
-        let gray = Color32::from_gray(140);
+        let gray = crate::theme::gray();
         let vws = self.visible_ws;
         let left = &self.left;
         let right = &self.right;
@@ -394,8 +394,8 @@ impl TextSession {
                 let painter = ui.painter_at(rect);
                 let pane = (rect.width() - 2.0 * num_w) / 2.0;
                 let bg = match row.kind {
-                    Kind::Important => Some(Color32::from_rgb(105, 38, 38)),
-                    Kind::Unimportant => Some(Color32::from_rgb(34, 58, 105)),
+                    Kind::Important => Some(crate::theme::current().diff_bg()),
+                    Kind::Unimportant => Some(crate::theme::current().unimportant_bg()),
                     Kind::Same => None,
                 };
                 if let Some(c) = bg {
